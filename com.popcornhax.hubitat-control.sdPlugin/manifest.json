@@ -4,17 +4,40 @@
 	"Author": "popcornhax",
 	"Actions": [
 		{
-		"UUID": "com.popcornhax.hubitat-control.control",
-		"Name": "Full Device Control",
-		"Icon": "imgs/actions/counter/icon",
-		"Tooltip": "Control any Hubitat device",
-		"PropertyInspectorPath": "ui/hubitat-control.html",
-		"States": [
-			{
-			"Image": "imgs/actions/counter/key"
+			"UUID": "com.popcornhax.hubitat-control.control",
+			"Name": "Full Device Control",
+			"Icon": "imgs/actions/counter/icon",
+			"Tooltip": "Control any Hubitat device",
+			"PropertyInspectorPath": "ui/hubitat-control.html",
+			"States": [
+				{
+					"Image": "imgs/actions/counter/key"
+				}
+			],
+			"Controllers": ["Keypad"]
+		},
+		{
+			"UUID": "com.popcornhax.hubitat-control.brightness-dial",
+			"Name": "Brightness Dial",
+			"Icon": "imgs/actions/counter/icon",
+			"Tooltip": "Adjust Hubitat dimmer brightness with a Stream Deck+ dial",
+			"PropertyInspectorPath": "ui/hubitat-brightness-dial.html",
+			"States": [
+				{
+					"Image": "imgs/actions/counter/key"
+				}
+			],
+			"Controllers": ["Encoder"],
+			"Encoder": {
+				"Icon": "imgs/actions/counter/key",
+				"layout": "$B1",
+				"TriggerDescription": {
+					"Rotate": "Adjust Brightness",
+					"Push": "Toggle Power",
+					"Touch": "Toggle Power",
+					"LongTouch": "Refresh State"
+				}
 			}
-		],
-		"Controllers": ["Keypad"]
 		}
 	],
 	"Category": "Hubitat Control",

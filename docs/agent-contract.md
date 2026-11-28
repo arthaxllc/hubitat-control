@@ -2,8 +2,8 @@
 
 ## Stack and layout
 
-- TypeScript Stream Deck plugin built with Rollup. `src/plugin.ts` owns Stream Deck lifecycle and actions; `src/hubitat-client.ts` owns Maker API communication.
-- `com.popcornhax.hubitat-control.sdPlugin/` contains the plugin manifest, property inspector, images, and generated `bin/` output.
+- TypeScript Stream Deck plugin built with Rollup. `src/plugin.ts` owns Stream Deck lifecycle and action registration; `src/hubitat-client.ts` owns Maker API communication; `src/actions/hubitat-control.ts` owns Keypad actions; `src/actions/hubitat-brightness-dial.ts` and `src/brightness.ts` own Stream Deck+ Encoder brightness dial actions.
+- `com.popcornhax.hubitat-control.sdPlugin/` contains the plugin manifest, property inspectors (`ui/hubitat-control.html`, `ui/hubitat-brightness-dial.html`), images, and generated `bin/` output.
 - Rollup compiles `src/plugin.ts` to the ignored plugin `bin/plugin.js`; watch mode also restarts the Stream Deck plugin.
 
 ## Boundaries and hazards
@@ -17,10 +17,11 @@
 
 - Bootstrap: `just bootstrap`
 - Production bundle: `just build`
-- Full safe check: `just check`
-- No automated test or lint lane exists; `just test` and `just lint` fail explicitly.
+- Automated unit tests (mocked Maker API, no live hub contact): `just test`
+- Full safe check: `just check` (runs `build` and `test`)
+- No lint lane exists; `just lint` fails explicitly.
 
 ## Completion evidence
 
-- Run `just check` and confirm Rollup/TypeScript completes.
-- Manually verify the property inspector and plugin in Stream Deck with a non-production or explicitly authorized Hubitat environment. Report live device behavior as unverified otherwise.
+- Run `just check` and confirm Rollup/TypeScript and unit tests pass.
+- Manually verify the property inspector and plugin in Stream Deck (including Stream Deck+ dial hardware) with a non-production or explicitly authorized Hubitat environment. Report live device behavior as unverified otherwise.

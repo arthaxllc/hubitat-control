@@ -1,6 +1,7 @@
 {
     "scripts": {
         "build": "rollup -c",
+        "test": "tsc -p tsconfig.test.json && node --import ./tests/setup-test-env.mjs --test \"build/test/tests/*.test.js\"",
         "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.popcornhax.hubitat-control\""
     },
     "type": "module",
