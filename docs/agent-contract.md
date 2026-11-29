@@ -2,8 +2,8 @@
 
 ## Stack and layout
 
-- TypeScript Stream Deck plugin built with Rollup. `src/plugin.ts` owns Stream Deck lifecycle and action registration; `src/hubitat-client.ts` owns Maker API communication; `src/actions/hubitat-control.ts` owns Keypad actions; `src/actions/hubitat-brightness-dial.ts` and `src/brightness.ts` own Stream Deck+ Encoder brightness dial actions.
-- `com.popcornhax.hubitat-control.sdPlugin/` contains the plugin manifest, property inspectors (`ui/hubitat-control.html`, `ui/hubitat-brightness-dial.html`), images, and generated `bin/` output.
+- TypeScript Stream Deck plugin built with Rollup. `src/plugin.ts` owns Stream Deck lifecycle and action registration; `src/hubitat-client.ts` owns Maker API communication; `src/actions/hubitat-control.ts` owns single-device Full Device Control Keypad actions; `src/actions/hubitat-multi-device-switch.ts` and `src/multi-device-switch.ts` own Multi-Device Switch Keypad actions; `src/actions/hubitat-brightness-dial.ts` and `src/brightness.ts` own Stream Deck+ Encoder brightness dial actions.
+- `com.popcornhax.hubitat-control.sdPlugin/` contains the plugin manifest, property inspectors (`ui/hubitat-control.html`, `ui/hubitat-multi-device-switch.html`, `ui/hubitat-brightness-dial.html`), images, and generated `bin/` output.
 - Rollup compiles `src/plugin.ts` to the ignored plugin `bin/plugin.js`; watch mode also restarts the Stream Deck plugin.
 
 ## Boundaries and hazards

@@ -314,13 +314,21 @@ export class HubitatClient {
   }
 
   /**
+   * Fetch the switch state ("on" | "off" | undefined) for a device via Maker API,
+   * propagating HTTP/network errors to the caller.
+   */
+  async fetchSwitchState(deviceId: string): Promise<"on" | "off" | undefined> {
+    const value = await this.getAttributeValue(deviceId, "switch");
+    return parseSwitchState(value);
+  }
+
+  /**
    * Convenience helper to get the switch state for a device.
    * Returns "on", "off", or undefined if the state can't be determined.
    */
   async getSwitchState(deviceId: string): Promise<string | undefined> {
     try {
-      const value = await this.getAttributeValue(deviceId, "switch");
-      return parseSwitchState(value);
+      return await this.fetchSwitchState(deviceId);
     } catch (err) {
       // Log upstream; callers can decide how to handle a missing/failed state.
       console.error("Hubitat getSwitchState error", err);

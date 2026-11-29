@@ -183,4 +183,20 @@ describe("HubitatClient Maker API requests", () => {
     const cmds = await client.getSimpleCommands("42");
     assert.deepEqual(cmds, ["off", "on", "setLevel", "toggle"]);
   });
+
+  it("reads switch state via fetchSwitchState and propagates HTTP failures", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/devices/10/attribute/switch?")) {
+        return mockJsonResponse({ id: "10", attribute: "switch", value: "on" });
+      }
+      return new Response("Server Error", { status: 500, statusText: "Internal Server Error" });
+    }) as typeof fetch;
+
+    const client = new HubitatClient(TEST_CONFIG);
+    assert.equal(await client.fetchSwitchState("10"), "on");
+    await assert.rejects(() => client.fetchSwitchState("20"), /500/);
+    // Existing getSwitchState keeps returning undefined on failure.
+    assert.equal(await client.getSwitchState("20"), undefined);
+  });
 });

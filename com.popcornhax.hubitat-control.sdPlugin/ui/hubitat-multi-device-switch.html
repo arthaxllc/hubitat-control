@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+
+<head lang="en">
+  <title>Hubitat Multi-Device Switch Settings</title>
+  <meta charset="utf-8" />
+  <!-- sdpi-components handles binding to Stream Deck settings via `setting="..."` -->
+  <script src="https://sdpi-components.dev/releases/v4/sdpi-components.js"></script>
+  <style>
+    sdpi-heading {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+      font-size: 9pt;
+      display: flex;
+      flex-basis: 100%;
+      align-items: center;
+      color: var(--sdpi-color, #9a9a9a);
+      margin: 8px 0;
+      opacity: 0.9;
+    }
+
+    sdpi-heading::before,
+    sdpi-heading::after {
+      content: "";
+      flex-grow: 1;
+      background: var(--sdpi-background, #3D3D3D);
+      height: 1px;
+      font-size: 0;
+      line-height: 0;
+      margin: 0 16px;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Connection section -->
+  <sdpi-heading>Hubitat Connection</sdpi-heading>
+
+  <sdpi-item label="Hub IP">
+    <sdpi-textfield setting="hubIp" placeholder="e.g. 192.168.1.64">
+    </sdpi-textfield>
+  </sdpi-item>
+
+  <sdpi-item label="Maker API App ID">
+    <sdpi-textfield setting="appId" placeholder="e.g. 126">
+    </sdpi-textfield>
+  </sdpi-item>
+
+  <sdpi-item label="Access Token">
+    <sdpi-textfield setting="accessToken" placeholder="e.g. long-hex-code-token">
+    </sdpi-textfield>
+  </sdpi-item>
+
+  <!-- Behavior section -->
+  <sdpi-heading>Switch Behavior</sdpi-heading>
+
+  <sdpi-item label="Mode">
+    <sdpi-select setting="mode" placeholder="Smart Toggle (default)">
+      <option value="on">Turn All On</option>
+      <option value="off">Turn All Off</option>
+      <option value="smart-toggle">Smart Toggle</option>
+    </sdpi-select>
+  </sdpi-item>
+
+  <sdpi-item label="Custom Label">
+    <sdpi-textfield setting="customLabel" placeholder="Optional (leave blank to keep Stream Deck title)">
+    </sdpi-textfield>
+  </sdpi-item>
+
+  <!-- Devices section -->
+  <sdpi-heading>Devices</sdpi-heading>
+
+  <sdpi-item label="Devices">
+    <sdpi-checkbox-list setting="deviceIds" datasource="hubitatDevices" loading="Loading Hubitat devices..."
+      columns="1" hot-reload>
+    </sdpi-checkbox-list>
+  </sdpi-item>
+
+  <sdpi-item>
+    <sdpi-button id="refreshDevices">Refresh Devices</sdpi-button>
+  </sdpi-item>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const deviceList = document.querySelector('sdpi-checkbox-list[setting="deviceIds"]');
+      const refreshBtn = document.getElementById('refreshDevices');
+
+      if (refreshBtn && deviceList) {
+        refreshBtn.addEventListener('click', () => {
+          if (typeof deviceList.refresh === 'function') {
+            deviceList.refresh();
+          }
+        });
+      }
+    });
+  </script>
+</body>
+
+</html>
