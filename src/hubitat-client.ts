@@ -28,7 +28,8 @@ export type HubitatDevice = {
   label: string;
   name: string;
   attributes?: HubitatDeviceAttribute[] | Record<string, unknown>;
-  capabilities?: string[];
+  // Maker API may mix capability names with attribute descriptor objects.
+  capabilities?: Array<string | Record<string, unknown>>;
   commands?: HubitatDeviceCommand[] | string[];
 };
 
@@ -182,6 +183,30 @@ export class HubitatClient {
     const data = (await res.json()) as HubitatDevice[];
 
     // Sort devices by label, then name, then id
+    data.sort((a, b) => {
+      const aKey = (a.label || a.name || a.id).toString();
+      const bKey = (b.label || b.name || b.id).toString();
+      return aKey.localeCompare(bKey);
+    });
+
+    return data;
+  }
+
+  /**
+   * List all devices with full details (capabilities, commands, attributes)
+   * via Maker API `/devices/all`, sorted the same way as `listDevices`.
+   */
+  async listDevicesWithDetails(): Promise<HubitatDevice[]> {
+    const url = this.buildUrl("devices/all");
+    const res = await this.fetchWithTimeout(url);
+
+    if (!res.ok) {
+      throw new Error(
+        `Hubitat listDevicesWithDetails failed: ${res.status} ${res.statusText}`,
+      );
+    }
+
+    const data = (await res.json()) as HubitatDevice[];
     data.sort((a, b) => {
       const aKey = (a.label || a.name || a.id).toString();
       const bKey = (b.label || b.name || b.id).toString();

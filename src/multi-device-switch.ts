@@ -1,3 +1,9 @@
+import {
+  extractAttributeValue,
+  parseSwitchState,
+  type HubitatDevice,
+} from "./hubitat-client";
+
 export type MultiDeviceSwitchMode = "on" | "off" | "smart-toggle";
 export type SwitchCommand = "on" | "off";
 export type SwitchState = "on" | "off";
@@ -26,7 +32,10 @@ export type NormalizedMultiDeviceSwitchConfig = {
 
 export type DeviceCommandFailure = {
   deviceId: string;
-  phase: "read-state" | "send-command";
+  // read-state: device details/state could not be loaded (offline, HTTP error)
+  // unsupported: device loaded but is not switch-capable; never sent a command
+  // send-command: switch command dispatch failed
+  phase: "read-state" | "unsupported" | "send-command";
   error: unknown;
 };
 
@@ -34,14 +43,48 @@ export type MultiDeviceSwitchExecutionResult = {
   command?: SwitchCommand;
   succeededDeviceIds: string[];
   failedDeviceIds: string[];
+  unsupportedDeviceIds: string[];
   failures: DeviceCommandFailure[];
   hasFailures: boolean;
 };
 
 export type MultiDeviceSwitchClient = {
-  fetchSwitchState(deviceId: string): Promise<SwitchState | undefined>;
+  getDevice(deviceId: string): Promise<HubitatDevice>;
   sendCommand(deviceId: string, command: SwitchCommand): Promise<void>;
 };
+
+/**
+ * A device is switch-capable when it reports the Hubitat "Switch" capability,
+ * or (for drivers that omit capabilities) exposes both `on` and `off`
+ * commands. Maker API may list capabilities as strings or as attribute
+ * descriptor objects, and commands as strings or `{ command }` objects.
+ */
+export function isSwitchCapableDevice(
+  device: HubitatDevice | undefined,
+): boolean {
+  if (!device) {
+    return false;
+  }
+
+  for (const cap of device.capabilities ?? []) {
+    if (typeof cap === "string" && cap.trim().toLowerCase() === "switch") {
+      return true;
+    }
+  }
+
+  const commandNames = new Set<string>();
+  for (const cmd of device.commands ?? []) {
+    const name =
+      typeof cmd === "string"
+        ? cmd
+        : cmd && typeof (cmd as { command?: unknown }).command === "string"
+          ? (cmd as { command: string }).command
+          : "";
+    commandNames.add(name.trim().toLowerCase());
+  }
+
+  return commandNames.has("on") && commandNames.has("off");
+}
 
 export const DEFAULT_MULTI_DEVICE_SWITCH_MODE: MultiDeviceSwitchMode =
   "smart-toggle";
@@ -148,6 +191,13 @@ export function resolveSmartToggleCommand(
 
 /**
  * Execute a multi-device switch action against Hubitat Maker API.
+ *
+ * Every selected device is first loaded and checked for switch capability, so
+ * unsupported device types are rejected before any command is dispatched.
+ * Devices that cannot be loaded (offline / HTTP error) are also excluded, since
+ * their capability cannot be verified. Smart Toggle resolves its command from
+ * the switch states of the verified devices only.
+ *
  * Uses `Promise.allSettled` so a failure on one device does not block the
  * remaining devices from receiving their command.
  */
@@ -156,84 +206,81 @@ export async function executeMultiDeviceSwitch(
   config: NormalizedMultiDeviceSwitchConfig,
 ): Promise<MultiDeviceSwitchExecutionResult> {
   const { deviceIds, mode } = config;
-  if (deviceIds.length === 0) {
+  const failures: DeviceCommandFailure[] = [];
+
+  const buildResult = (
+    command: SwitchCommand | undefined,
+    succeededDeviceIds: string[],
+  ): MultiDeviceSwitchExecutionResult => {
+    const failedSet = new Set(failures.map((f) => f.deviceId));
     return {
-      command: undefined,
-      succeededDeviceIds: [],
-      failedDeviceIds: [],
-      failures: [],
-      hasFailures: false,
+      command,
+      succeededDeviceIds,
+      failedDeviceIds: deviceIds.filter((id) => failedSet.has(id)),
+      unsupportedDeviceIds: failures
+        .filter((f) => f.phase === "unsupported")
+        .map((f) => f.deviceId),
+      failures,
+      hasFailures: failures.length > 0,
     };
+  };
+
+  if (deviceIds.length === 0) {
+    return buildResult(undefined, []);
   }
 
-  const failures: DeviceCommandFailure[] = [];
-  let command: SwitchCommand;
+  const detailSettled = await Promise.allSettled(
+    deviceIds.map((deviceId) => client.getDevice(deviceId)),
+  );
 
-  if (mode === "on" || mode === "off") {
-    command = mode;
-  } else {
-    const readSettled = await Promise.allSettled(
-      deviceIds.map((deviceId) => client.fetchSwitchState(deviceId)),
-    );
+  const eligibleDeviceIds: string[] = [];
+  const eligibleStates: Array<SwitchState | undefined> = [];
 
-    const knownStates: Array<SwitchState | undefined> = [];
-    let readFailureCount = 0;
-
-    readSettled.forEach((entry, index) => {
-      const deviceId = deviceIds[index];
-      if (entry.status === "fulfilled") {
-        knownStates.push(entry.value);
-      } else {
-        readFailureCount += 1;
-        failures.push({
-          deviceId,
-          phase: "read-state",
-          error: entry.reason,
-        });
-      }
-    });
-
-    // If every state read failed, abort rather than blindly guessing a command.
-    if (readFailureCount === deviceIds.length) {
-      return {
-        command: undefined,
-        succeededDeviceIds: [],
-        failedDeviceIds: [...deviceIds],
-        failures,
-        hasFailures: true,
-      };
+  detailSettled.forEach((entry, index) => {
+    const deviceId = deviceIds[index];
+    if (entry.status === "rejected") {
+      failures.push({ deviceId, phase: "read-state", error: entry.reason });
+      return;
     }
 
-    command = resolveSmartToggleCommand(knownStates);
+    if (!isSwitchCapableDevice(entry.value)) {
+      failures.push({
+        deviceId,
+        phase: "unsupported",
+        error: new Error("Device is not switch-capable"),
+      });
+      return;
+    }
+
+    eligibleDeviceIds.push(deviceId);
+    eligibleStates.push(
+      parseSwitchState(extractAttributeValue(entry.value, "switch")),
+    );
+  });
+
+  // Nothing verified as switch-capable: abort rather than guessing.
+  if (eligibleDeviceIds.length === 0) {
+    return buildResult(undefined, []);
   }
 
+  const command: SwitchCommand =
+    mode === "on" || mode === "off"
+      ? mode
+      : resolveSmartToggleCommand(eligibleStates);
+
   const sendSettled = await Promise.allSettled(
-    deviceIds.map((deviceId) => client.sendCommand(deviceId, command)),
+    eligibleDeviceIds.map((deviceId) => client.sendCommand(deviceId, command)),
   );
 
   const succeededDeviceIds: string[] = [];
-
   sendSettled.forEach((entry, index) => {
-    const deviceId = deviceIds[index];
+    const deviceId = eligibleDeviceIds[index];
     if (entry.status === "fulfilled") {
       succeededDeviceIds.push(deviceId);
     } else {
-      failures.push({
-        deviceId,
-        phase: "send-command",
-        error: entry.reason,
-      });
+      failures.push({ deviceId, phase: "send-command", error: entry.reason });
     }
   });
 
-  const failedSet = new Set(failures.map((f) => f.deviceId));
-  const failedDeviceIds = deviceIds.filter((id) => failedSet.has(id));
-
-  return {
-    command,
-    succeededDeviceIds,
-    failedDeviceIds,
-    failures,
-    hasFailures: failures.length > 0,
-  };
+  return buildResult(command, succeededDeviceIds);
 }

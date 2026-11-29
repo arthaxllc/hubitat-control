@@ -18,6 +18,7 @@ import {
 import {
   executeMultiDeviceSwitch,
   HubitatMultiDeviceSwitchSettings,
+  isSwitchCapableDevice,
   normalizeCustomLabel,
   normalizeMultiDeviceSwitchConfig,
 } from "../multi-device-switch";
@@ -41,6 +42,11 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
   // the user's native Stream Deck title unless customLabel is configured, and
   // can cleanly release the override if customLabel is later cleared.
   private appliedCustomLabelByContext = new Map<string, string>();
+
+  // Contexts with a fan-out currently in flight. Presses that arrive while a
+  // fan-out is running are dropped so rapid repeated presses cannot issue
+  // duplicate or contradictory (e.g. on then off) Smart Toggle commands.
+  private inFlightContexts = new Set<string>();
 
   constructor() {
     super();
@@ -122,6 +128,7 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
     this.releaseContextClientTracking(context);
     this.settingsByContext.delete(context);
     this.appliedCustomLabelByContext.delete(context);
+    this.inFlightContexts.delete(context);
   }
 
   /**
@@ -134,29 +141,45 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
   ): Promise<void> {
     const context = ev.action.id;
     const actionRef = ev.action as unknown as KeypadActionRef;
-    const settings =
-      ev.payload.settings ?? this.settingsByContext.get(context) ?? {};
 
-    this.updateContextClientTracking(context, settings);
-    this.settingsByContext.set(context, settings);
-
-    const config = normalizeMultiDeviceSwitchConfig(settings);
-    const client = this.createClient(settings);
-
-    if (!client || config.deviceIds.length === 0) {
-      console.warn(
-        "[HubitatMultiDeviceSwitch] onKeyDown: missing Hubitat connection or selected devices",
-      );
-      await actionRef.showAlert?.();
+    if (this.inFlightContexts.has(context)) {
+      // Ignore the repeat press; the in-flight fan-out reports its own result.
       return;
     }
+    this.inFlightContexts.add(context);
 
-    const result = await executeMultiDeviceSwitch(client, config);
-    if (result.hasFailures) {
-      console.error(
-        `[HubitatMultiDeviceSwitch] onKeyDown: ${result.failedDeviceIds.length} of ${config.deviceIds.length} device(s) failed`,
-      );
+    try {
+      const settings =
+        ev.payload.settings ?? this.settingsByContext.get(context) ?? {};
+
+      this.updateContextClientTracking(context, settings);
+      this.settingsByContext.set(context, settings);
+
+      const config = normalizeMultiDeviceSwitchConfig(settings);
+      const client = this.createClient(settings);
+
+      if (!client || config.deviceIds.length === 0) {
+        console.warn(
+          "[HubitatMultiDeviceSwitch] onKeyDown: missing Hubitat connection or selected devices",
+        );
+        await actionRef.showAlert?.();
+        return;
+      }
+
+      const result = await executeMultiDeviceSwitch(client, config);
+      if (result.hasFailures) {
+        const unsupported = result.unsupportedDeviceIds.length;
+        console.error(
+          `[HubitatMultiDeviceSwitch] onKeyDown: ${result.failedDeviceIds.length} of ${config.deviceIds.length} device(s) failed` +
+            (unsupported > 0 ? ` (${unsupported} not switch-capable)` : ""),
+        );
+        await actionRef.showAlert?.();
+      }
+    } catch {
+      console.error("[HubitatMultiDeviceSwitch] onKeyDown: unexpected error");
       await actionRef.showAlert?.();
+    } finally {
+      this.inFlightContexts.delete(context);
     }
   }
 
@@ -218,8 +241,10 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
           return;
         }
 
-        const devices = await client.listDevices();
-        const items = devices.map((d) => ({
+        // Only offer switch-capable devices; the command path also rejects
+        // unsupported devices that were selected before this filter existed.
+        const devices = await client.listDevicesWithDetails();
+        const items = devices.filter(isSwitchCapableDevice).map((d) => ({
           label: d.label || d.name || d.id,
           value: d.id,
         }));

@@ -16,6 +16,99 @@ function mockJsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+type MockHubDevice = {
+  kind: "switch" | "sensor";
+  state?: "on" | "off";
+  offline?: boolean;
+  failCommand?: boolean;
+};
+
+/**
+ * In-memory Maker API stand-in. Records only command URLs; device detail
+ * reads (`/devices/{id}`) are served from `devices` and never recorded.
+ */
+function createMockHub(devices: Record<string, MockHubDevice>) {
+  const commandUrls: string[] = [];
+  const detailReads: string[] = [];
+  let gate: Promise<void> | undefined;
+
+  const toDetails = (id: string, d: MockHubDevice) =>
+    d.kind === "switch"
+      ? {
+          id,
+          label: `Switch ${id}`,
+          name: "Generic Switch",
+          capabilities: ["Switch", { attributes: [{ name: "switch" }] }],
+          commands: ["on", "off"],
+          attributes: [{ name: "switch", currentValue: d.state ?? "off" }],
+        }
+      : {
+          id,
+          label: `Sensor ${id}`,
+          name: "Contact Sensor",
+          capabilities: ["ContactSensor"],
+          commands: ["refresh"],
+          attributes: [{ name: "contact", currentValue: "closed" }],
+        };
+
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (gate) await gate;
+
+    if (/\/devices\/all\?/.test(url)) {
+      return mockJsonResponse(
+        Object.entries(devices).map(([id, d]) => toDetails(id, d)),
+      );
+    }
+
+    const cmdMatch = url.match(/\/devices\/([^/]+)\/(on|off)\?/);
+    if (cmdMatch) {
+      commandUrls.push(url);
+      const device = devices[cmdMatch[1]];
+      if (!device || device.offline || device.failCommand) {
+        return new Response("Device Offline", {
+          status: 500,
+          statusText: "Internal Server Error",
+        });
+      }
+      device.state = cmdMatch[2] as "on" | "off";
+      return mockJsonResponse({});
+    }
+
+    const detailMatch = url.match(/\/devices\/([^/]+)\?/);
+    if (detailMatch) {
+      detailReads.push(detailMatch[1]);
+      const device = devices[detailMatch[1]];
+      if (!device) return new Response("Not Found", { status: 404, statusText: "Not Found" });
+      if (device.offline) throw new TypeError("fetch failed");
+      return mockJsonResponse(toDetails(detailMatch[1], device));
+    }
+
+    return mockJsonResponse({});
+  }) as typeof fetch;
+
+  return {
+    devices,
+    commandUrls,
+    detailReads,
+    fetchImpl,
+    /** Hold every request until the returned release function is called. */
+    hold(): () => void {
+      let release!: () => void;
+      gate = new Promise<void>((resolve) => {
+        release = () => {
+          gate = undefined;
+          resolve();
+        };
+      });
+      return release;
+    },
+  };
+}
+
+const cmdUrl = (id: string, command: "on" | "off") =>
+  `http://192.0.2.10/apps/api/99/devices/${id}/${command}?access_token=test-token`;
+
 function createMockKeyAction(
   id: string,
   initialSettings: HubitatMultiDeviceSwitchSettings = {},
@@ -172,220 +265,206 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
     assert.deepEqual(mockAction.titleCalls, ["Downstairs", "First Floor", undefined]);
   });
 
-  it("turns all selected devices on in Turn All On mode without changing title", async () => {
-    const requestedUrls: string[] = [];
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      requestedUrls.push(String(input));
-      return mockJsonResponse({});
-    }) as typeof fetch;
+  const baseConnection = {
+    hubIp: "192.0.2.10",
+    appId: "99",
+    accessToken: "test-token",
+  };
 
-    const settings: HubitatMultiDeviceSwitchSettings = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-      deviceIds: ["10", "20", "30"],
-      mode: "on",
-    };
+  async function press(
+    handler: HubitatMultiDeviceSwitch,
+    mockAction: ReturnType<typeof createMockKeyAction>,
+    settings: HubitatMultiDeviceSwitchSettings,
+  ) {
+    await handler.onKeyDown({ action: mockAction, payload: { settings } } as any);
+  }
 
+  function setup(id: string, settings: HubitatMultiDeviceSwitchSettings) {
     const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-on", settings);
+    const mockAction = createMockKeyAction(id, settings);
     activeContexts.push({ actionHandler: handler, action: mockAction });
+    return { handler, mockAction };
+  }
 
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
+  it("turns all selected devices on in Turn All On mode without changing title", async () => {
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "off" },
+      "20": { kind: "switch", state: "on" },
+      "30": { kind: "switch", state: "off" },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
-    assert.deepEqual(requestedUrls, [
-      "http://192.0.2.10/apps/api/99/devices/10/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/20/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/30/on?access_token=test-token",
-    ]);
+    const settings = { ...baseConnection, deviceIds: ["10", "20", "30"], mode: "on" };
+    const { handler, mockAction } = setup("multi-ctx-on", settings);
+    await press(handler, mockAction, settings);
+
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on"), cmdUrl("30", "on")]);
     assert.equal(mockAction.alertCount, 0);
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
   it("turns all selected devices off in Turn All Off mode without changing title", async () => {
-    const requestedUrls: string[] = [];
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      requestedUrls.push(String(input));
-      return mockJsonResponse({});
-    }) as typeof fetch;
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "on" },
+      "20": { kind: "switch", state: "on" },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
-    const settings: HubitatMultiDeviceSwitchSettings = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-      deviceIds: ["10", "20"],
-      mode: "off",
-    };
+    const settings = { ...baseConnection, deviceIds: ["10", "20"], mode: "off" };
+    const { handler, mockAction } = setup("multi-ctx-off", settings);
+    await press(handler, mockAction, settings);
 
-    const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-off", settings);
-    activeContexts.push({ actionHandler: handler, action: mockAction });
-
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
-
-    assert.deepEqual(requestedUrls, [
-      "http://192.0.2.10/apps/api/99/devices/10/off?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/20/off?access_token=test-token",
-    ]);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "off"), cmdUrl("20", "off")]);
     assert.equal(mockAction.alertCount, 0);
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
   it("executes Smart Toggle mixed-state semantics (any-on -> all-off, then all-off -> all-on)", async () => {
-    const switchStates: Record<string, "on" | "off"> = {
-      "10": "off",
-      "20": "on",
-      "30": "off",
-    };
-    const commandUrls: string[] = [];
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "off" },
+      "20": { kind: "switch", state: "on" },
+      "30": { kind: "switch", state: "off" },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      const attrMatch = url.match(/\/devices\/([^/]+)\/attribute\/switch\?/);
-      if (attrMatch) {
-        const id = attrMatch[1];
-        return mockJsonResponse({ id, attribute: "switch", value: switchStates[id] });
-      }
-      const cmdMatch = url.match(/\/devices\/([^/]+)\/(on|off)\?/);
-      if (cmdMatch) {
-        commandUrls.push(url);
-        switchStates[cmdMatch[1]] = cmdMatch[2] as "on" | "off";
-        return mockJsonResponse({});
-      }
-      return mockJsonResponse({});
-    }) as typeof fetch;
+    const settings = { ...baseConnection, deviceIds: ["10", "20", "30"], mode: "smart-toggle" };
+    const { handler, mockAction } = setup("multi-ctx-smart", settings);
 
-    const settings: HubitatMultiDeviceSwitchSettings = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-      deviceIds: ["10", "20", "30"],
-      mode: "smart-toggle",
-    };
+    await press(handler, mockAction, settings);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "off"), cmdUrl("20", "off"), cmdUrl("30", "off")]);
 
-    const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-smart", settings);
-    activeContexts.push({ actionHandler: handler, action: mockAction });
-
-    // Press 1: mixed (device 20 is on) -> turns all off
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
-
-    assert.deepEqual(commandUrls, [
-      "http://192.0.2.10/apps/api/99/devices/10/off?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/20/off?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/30/off?access_token=test-token",
-    ]);
-    assert.deepEqual(switchStates, { "10": "off", "20": "off", "30": "off" });
-    assert.equal(mockAction.alertCount, 0);
-    assert.deepEqual(mockAction.titleCalls, []);
-
-    // Press 2: all off -> turns all on
-    commandUrls.length = 0;
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
-
-    assert.deepEqual(commandUrls, [
-      "http://192.0.2.10/apps/api/99/devices/10/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/20/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/30/on?access_token=test-token",
-    ]);
-    assert.deepEqual(switchStates, { "10": "on", "20": "on", "30": "on" });
+    hub.commandUrls.length = 0;
+    await press(handler, mockAction, settings);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on"), cmdUrl("30", "on")]);
     assert.equal(mockAction.alertCount, 0);
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
-  it("triggers showAlert on partial fan-out failure without changing or replacing Stream Deck title", async () => {
-    const requestedUrls: string[] = [];
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      requestedUrls.push(url);
-      if (url.includes("/devices/20/on?")) {
-        return new Response("Device Offline", {
-          status: 500,
-          statusText: "Internal Server Error",
-        });
-      }
-      return mockJsonResponse({});
-    }) as typeof fetch;
+  it("drops rapid repeated presses while a Smart Toggle fan-out is in flight", async () => {
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "on" },
+      "20": { kind: "switch", state: "off" },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
-    const settings: HubitatMultiDeviceSwitchSettings = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-      deviceIds: ["10", "20", "30"],
-      mode: "on",
-    };
+    const settings = { ...baseConnection, deviceIds: ["10", "20"], mode: "smart-toggle" };
+    const { handler, mockAction } = setup("multi-ctx-rapid", settings);
+
+    const release = hub.hold();
+    const presses = [
+      press(handler, mockAction, settings),
+      press(handler, mockAction, settings),
+      press(handler, mockAction, settings),
+    ];
+    release();
+    await Promise.all(presses);
+
+    // Exactly one fan-out: one detail read per device and a single all-off.
+    assert.deepEqual(hub.detailReads, ["10", "20"]);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "off"), cmdUrl("20", "off")]);
+    assert.equal(mockAction.alertCount, 0);
+    assert.deepEqual(mockAction.titleCalls, []);
+
+    // Guard releases after completion: the next press toggles back on.
+    hub.commandUrls.length = 0;
+    await press(handler, mockAction, settings);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on")]);
+  });
+
+  it("guards each key context independently", async () => {
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "off" },
+      "20": { kind: "switch", state: "off" },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
     const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-partial", settings);
-    activeContexts.push({ actionHandler: handler, action: mockAction });
+    const keyA = createMockKeyAction("multi-ctx-a");
+    const keyB = createMockKeyAction("multi-ctx-b");
+    activeContexts.push({ actionHandler: handler, action: keyA }, { actionHandler: handler, action: keyB });
 
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
+    const release = hub.hold();
+    const presses = [
+      press(handler, keyA, { ...baseConnection, deviceIds: ["10"], mode: "on" }),
+      press(handler, keyB, { ...baseConnection, deviceIds: ["20"], mode: "on" }),
+    ];
+    release();
+    await Promise.all(presses);
+
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on")]);
+  });
+
+  it("releases the in-flight guard after an offline hub error", async () => {
+    const hub = createMockHub({ "10": { kind: "switch", state: "off", offline: true } });
+    globalThis.fetch = hub.fetchImpl;
+
+    const settings = { ...baseConnection, deviceIds: ["10"], mode: "on" };
+    const { handler, mockAction } = setup("multi-ctx-offline", settings);
+
+    await press(handler, mockAction, settings);
+    assert.deepEqual(hub.commandUrls, []);
+    assert.equal(mockAction.alertCount, 1);
+    assert.deepEqual(mockAction.titleCalls, []);
+
+    hub.devices["10"].offline = false;
+    await press(handler, mockAction, settings);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on")]);
+    assert.equal(mockAction.alertCount, 1);
+  });
+
+  it("rejects unsupported devices before dispatch and alerts without changing title", async () => {
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "off" },
+      "20": { kind: "sensor" },
+    });
+    globalThis.fetch = hub.fetchImpl;
+
+    const settings = { ...baseConnection, deviceIds: ["10", "20"], mode: "smart-toggle" };
+    const { handler, mockAction } = setup("multi-ctx-unsupported", settings);
+    await press(handler, mockAction, settings);
+
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on")]);
+    assert.equal(mockAction.alertCount, 1);
+    assert.deepEqual(mockAction.titleCalls, []);
+  });
+
+  it("triggers showAlert on partial fan-out failure without changing or replacing Stream Deck title", async () => {
+    const hub = createMockHub({
+      "10": { kind: "switch" },
+      "20": { kind: "switch", failCommand: true },
+      "30": { kind: "switch" },
+    });
+    globalThis.fetch = hub.fetchImpl;
+
+    const settings = { ...baseConnection, deviceIds: ["10", "20", "30"], mode: "on" };
+    const { handler, mockAction } = setup("multi-ctx-partial", settings);
+    await press(handler, mockAction, settings);
 
     // Healthy devices 10 and 30 still received commands despite device 20 failing.
-    assert.deepEqual(requestedUrls, [
-      "http://192.0.2.10/apps/api/99/devices/10/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/20/on?access_token=test-token",
-      "http://192.0.2.10/apps/api/99/devices/30/on?access_token=test-token",
-    ]);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on"), cmdUrl("30", "on")]);
     assert.equal(mockAction.alertCount, 1);
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
   it("preserves customLabel and triggers showAlert on partial Smart Toggle failure", async () => {
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.includes("/attribute/switch?")) {
-        const id = url.match(/\/devices\/([^/]+)\//)?.[1];
-        return mockJsonResponse({
-          id,
-          attribute: "switch",
-          value: id === "10" ? "on" : "off",
-        });
-      }
-      if (url.includes("/devices/20/off?")) {
-        return new Response("Error", { status: 502, statusText: "Bad Gateway" });
-      }
-      return mockJsonResponse({});
-    }) as typeof fetch;
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "on" },
+      "20": { kind: "switch", state: "off", failCommand: true },
+    });
+    globalThis.fetch = hub.fetchImpl;
 
-    const settings: HubitatMultiDeviceSwitchSettings = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
+    const settings = {
+      ...baseConnection,
       deviceIds: ["10", "20"],
       mode: "smart-toggle",
       customLabel: "Main Lights",
     };
+    const { handler, mockAction } = setup("multi-ctx-partial-custom", settings);
 
-    const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-partial-custom", settings);
-    activeContexts.push({ actionHandler: handler, action: mockAction });
-
-    await handler.onWillAppear({
-      action: mockAction,
-      payload: { settings },
-    } as any);
+    await handler.onWillAppear({ action: mockAction, payload: { settings } } as any);
     assert.deepEqual(mockAction.titleCalls, ["Main Lights"]);
 
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: { settings },
-    } as any);
+    await press(handler, mockAction, settings);
 
     assert.equal(mockAction.alertCount, 1);
     // Title was only set once on appear and never overwritten on error.
@@ -393,45 +472,27 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
   });
 
   it("triggers showAlert without changing title when unconfigured or no devices are selected", async () => {
-    const handler = new HubitatMultiDeviceSwitch();
-    const mockAction = createMockKeyAction("multi-ctx-empty", {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-      deviceIds: [],
-      mode: "on",
-    });
-    activeContexts.push({ actionHandler: handler, action: mockAction });
-
-    await handler.onKeyDown({
-      action: mockAction,
-      payload: {
-        settings: {
-          hubIp: "192.0.2.10",
-          appId: "99",
-          accessToken: "test-token",
-          deviceIds: [],
-          mode: "on",
-        },
-      },
-    } as any);
+    const settings = { ...baseConnection, deviceIds: [], mode: "on" };
+    const { handler, mockAction } = setup("multi-ctx-empty", settings);
+    await press(handler, mockAction, settings);
 
     assert.equal(mockAction.alertCount, 1);
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
-  it("serves hubitatDevices datasource to the Property Inspector with global settings fallback", async () => {
-    savedGlobals = {
-      hubIp: "192.0.2.10",
-      appId: "99",
-      accessToken: "test-token",
-    };
+  it("serves only switch-capable devices to the Property Inspector with global settings fallback", async () => {
+    savedGlobals = { ...baseConnection };
 
-    globalThis.fetch = (async () =>
-      mockJsonResponse([
-        { id: "20", label: "Kitchen Lights", name: "Switch" },
-        { id: "10", label: "Family Room Light", name: "Switch" },
-      ])) as typeof fetch;
+    const requestedUrls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      requestedUrls.push(String(input));
+      return mockJsonResponse([
+        { id: "20", label: "Kitchen Lights", name: "Switch", capabilities: ["Switch"], commands: ["on", "off"] },
+        { id: "30", label: "Back Door", name: "Contact", capabilities: ["ContactSensor"], commands: ["refresh"] },
+        { id: "10", label: "Family Room Light", name: "Dimmer", capabilities: ["Light"], commands: [{ command: "on" }, { command: "off" }] },
+        { id: "40", label: "Thermostat", name: "Thermostat", capabilities: ["Thermostat"], commands: ["auto", "off"] },
+      ]);
+    }) as typeof fetch;
 
     const handler = new HubitatMultiDeviceSwitch();
     const mockAction = createMockKeyAction("multi-ctx-pi", {});
@@ -441,6 +502,9 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
       payload: { event: "hubitatDevices" },
     } as any);
 
+    assert.deepEqual(requestedUrls, [
+      "http://192.0.2.10/apps/api/99/devices/all?access_token=test-token",
+    ]);
     assert.deepEqual(piMessages, [
       {
         event: "hubitatDevices",
@@ -450,5 +514,22 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
         ],
       },
     ]);
+  });
+
+  it("returns an empty picker when the hub is offline", async () => {
+    savedGlobals = { ...baseConnection };
+    globalThis.fetch = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+
+    const handler = new HubitatMultiDeviceSwitch();
+    const mockAction = createMockKeyAction("multi-ctx-pi-offline", {});
+
+    await handler.onSendToPlugin({
+      action: mockAction,
+      payload: { event: "hubitatDevices" },
+    } as any);
+
+    assert.deepEqual(piMessages, [{ event: "hubitatDevices", items: [] }]);
   });
 });

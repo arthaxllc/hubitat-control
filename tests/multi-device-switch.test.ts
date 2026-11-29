@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_MULTI_DEVICE_SWITCH_MODE,
   executeMultiDeviceSwitch,
+  isSwitchCapableDevice,
   normalizeCustomLabel,
   normalizeDeviceIds,
   normalizeMultiDeviceSwitchConfig,
@@ -13,6 +14,29 @@ import {
   type SwitchCommand,
   type SwitchState,
 } from "../src/multi-device-switch";
+import type { HubitatDevice } from "../src/hubitat-client";
+
+function switchDevice(id: string, state?: SwitchState): HubitatDevice {
+  return {
+    id,
+    label: `Switch ${id}`,
+    name: "Generic Switch",
+    capabilities: ["Switch", { attributes: [{ name: "switch" }] }, "Refresh"],
+    commands: ["on", "off", "refresh"],
+    attributes: state ? [{ name: "switch", currentValue: state }] : [],
+  };
+}
+
+function sensorDevice(id: string): HubitatDevice {
+  return {
+    id,
+    label: `Sensor ${id}`,
+    name: "Contact Sensor",
+    capabilities: ["ContactSensor", "Battery"],
+    commands: ["refresh"],
+    attributes: [{ name: "contact", currentValue: "closed" }],
+  };
+}
 
 describe("Multi-device switch config normalization", () => {
   it("normalizes explicit modes and falls back to smart-toggle", () => {
@@ -71,30 +95,90 @@ describe("Smart Toggle state resolution", () => {
   });
 });
 
+describe("isSwitchCapableDevice", () => {
+  it("accepts devices with the Switch capability or both on/off commands", () => {
+    assert.equal(isSwitchCapableDevice(switchDevice("1")), true);
+    assert.equal(
+      isSwitchCapableDevice({ id: "2", label: "", name: "", capabilities: [" switch "] }),
+      true,
+    );
+    assert.equal(
+      isSwitchCapableDevice({
+        id: "3",
+        label: "",
+        name: "",
+        commands: [{ command: "on" }, { command: "off" }],
+      }),
+      true,
+    );
+  });
+
+  it("rejects sensors, on-only devices, capability objects, and missing details", () => {
+    assert.equal(isSwitchCapableDevice(sensorDevice("4")), false);
+    assert.equal(
+      isSwitchCapableDevice({ id: "5", label: "", name: "", commands: ["on"] }),
+      false,
+    );
+    assert.equal(
+      isSwitchCapableDevice({
+        id: "6",
+        label: "",
+        name: "",
+        capabilities: [{ attributes: [{ name: "switch" }] }],
+      }),
+      false,
+    );
+    assert.equal(isSwitchCapableDevice({ id: "7", label: "", name: "" }), false);
+    assert.equal(isSwitchCapableDevice(undefined), false);
+  });
+});
+
 describe("executeMultiDeviceSwitch fan-out", () => {
-  it("executes Turn All On without reading states", async () => {
+  function createClient(
+    devices: Record<string, HubitatDevice | Error>,
+    options: { failSendFor?: string[]; applyCommands?: boolean } = {},
+  ) {
     const reads: string[] = [];
     const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
-
     const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState(deviceId) {
+      async getDevice(deviceId) {
         reads.push(deviceId);
-        return "off";
+        const entry = devices[deviceId];
+        if (entry instanceof Error) throw entry;
+        if (!entry) throw new Error("404 Not Found");
+        return entry;
       },
       async sendCommand(deviceId, command) {
         commands.push({ deviceId, command });
+        if (options.failSendFor?.includes(deviceId)) {
+          throw new Error("500 Internal Server Error");
+        }
+        const entry = devices[deviceId];
+        if (options.applyCommands && entry && !(entry instanceof Error)) {
+          devices[deviceId] = switchDevice(deviceId, command);
+        }
       },
     };
+    return { client, reads, commands };
+  }
+
+  it("executes Turn All On across verified switch devices", async () => {
+    const { client, reads, commands } = createClient({
+      "10": switchDevice("10", "on"),
+      "20": switchDevice("20", "off"),
+      "30": switchDevice("30"),
+    });
 
     const result = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20", "30"],
       mode: "on",
     });
 
-    assert.deepEqual(reads, []);
+    assert.deepEqual(reads, ["10", "20", "30"]);
     assert.equal(result.command, "on");
     assert.deepEqual(result.succeededDeviceIds, ["10", "20", "30"]);
     assert.deepEqual(result.failedDeviceIds, []);
+    assert.deepEqual(result.unsupportedDeviceIds, []);
     assert.equal(result.hasFailures, false);
     assert.deepEqual(commands, [
       { deviceId: "10", command: "on" },
@@ -103,26 +187,17 @@ describe("executeMultiDeviceSwitch fan-out", () => {
     ]);
   });
 
-  it("executes Turn All Off without reading states", async () => {
-    const reads: string[] = [];
-    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
-
-    const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState(deviceId) {
-        reads.push(deviceId);
-        return "on";
-      },
-      async sendCommand(deviceId, command) {
-        commands.push({ deviceId, command });
-      },
-    };
+  it("executes Turn All Off regardless of current states", async () => {
+    const { client, commands } = createClient({
+      "10": switchDevice("10", "off"),
+      "20": switchDevice("20", "off"),
+    });
 
     const result = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20"],
       mode: "off",
     });
 
-    assert.deepEqual(reads, []);
     assert.equal(result.command, "off");
     assert.equal(result.hasFailures, false);
     assert.deepEqual(commands, [
@@ -132,24 +207,15 @@ describe("executeMultiDeviceSwitch fan-out", () => {
   });
 
   it("executes Smart Toggle for mixed states (any-on -> all-off) and all-off -> all-on", async () => {
-    const stateMap: Record<string, SwitchState> = {
-      "10": "off",
-      "20": "on",
-      "30": "off",
-    };
-    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
-
-    const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState(deviceId) {
-        return stateMap[deviceId];
+    const { client, commands } = createClient(
+      {
+        "10": switchDevice("10", "off"),
+        "20": switchDevice("20", "on"),
+        "30": switchDevice("30", "off"),
       },
-      async sendCommand(deviceId, command) {
-        commands.push({ deviceId, command });
-        stateMap[deviceId] = command;
-      },
-    };
+      { applyCommands: true },
+    );
 
-    // Mixed state (20 is on) -> turn all off
     const first = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20", "30"],
       mode: "smart-toggle",
@@ -162,7 +228,6 @@ describe("executeMultiDeviceSwitch fan-out", () => {
       { deviceId: "30", command: "off" },
     ]);
 
-    // Now all are off -> turn all on
     commands.length = 0;
     const second = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20", "30"],
@@ -178,19 +243,14 @@ describe("executeMultiDeviceSwitch fan-out", () => {
   });
 
   it("continues fan-out on partial command failures and reports failed device IDs", async () => {
-    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
-
-    const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState() {
-        return "off";
+    const { client, commands } = createClient(
+      {
+        "10": switchDevice("10"),
+        "20": switchDevice("20"),
+        "30": switchDevice("30"),
       },
-      async sendCommand(deviceId, command) {
-        commands.push({ deviceId, command });
-        if (deviceId === "20") {
-          throw new Error("500 Internal Server Error");
-        }
-      },
-    };
+      { failSendFor: ["20"] },
+    );
 
     const result = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20", "30"],
@@ -206,20 +266,53 @@ describe("executeMultiDeviceSwitch fan-out", () => {
     assert.deepEqual(commands.map((c) => c.deviceId), ["10", "20", "30"]);
   });
 
-  it("still fans out known Smart Toggle command and reports failure on partial state-read error", async () => {
-    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
+  it("rejects unsupported device types before dispatch and excludes their state from Smart Toggle", async () => {
+    const { client, commands } = createClient({
+      "10": switchDevice("10", "off"),
+      "20": sensorDevice("20"),
+      "30": switchDevice("30", "off"),
+    });
 
-    const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState(deviceId) {
-        if (deviceId === "20") {
-          throw new Error("500 Read Failed");
-        }
-        return deviceId === "10" ? "on" : "off";
-      },
-      async sendCommand(deviceId, command) {
-        commands.push({ deviceId, command });
-      },
-    };
+    const result = await executeMultiDeviceSwitch(client, {
+      deviceIds: ["10", "20", "30"],
+      mode: "smart-toggle",
+    });
+
+    assert.equal(result.command, "on");
+    assert.equal(result.hasFailures, true);
+    assert.deepEqual(result.succeededDeviceIds, ["10", "30"]);
+    assert.deepEqual(result.failedDeviceIds, ["20"]);
+    assert.deepEqual(result.unsupportedDeviceIds, ["20"]);
+    assert.equal(result.failures[0].phase, "unsupported");
+    assert.deepEqual(commands, [
+      { deviceId: "10", command: "on" },
+      { deviceId: "30", command: "on" },
+    ]);
+  });
+
+  it("sends nothing when every selected device is unsupported", async () => {
+    const { client, commands } = createClient({
+      "20": sensorDevice("20"),
+      "21": sensorDevice("21"),
+    });
+
+    const result = await executeMultiDeviceSwitch(client, {
+      deviceIds: ["20", "21"],
+      mode: "on",
+    });
+
+    assert.equal(result.command, undefined);
+    assert.equal(result.hasFailures, true);
+    assert.deepEqual(result.unsupportedDeviceIds, ["20", "21"]);
+    assert.deepEqual(commands, []);
+  });
+
+  it("skips offline devices it cannot verify and still fans out to verified devices", async () => {
+    const { client, commands } = createClient({
+      "10": switchDevice("10", "on"),
+      "20": new Error("Hubitat request timed out after 4000ms"),
+      "30": switchDevice("30", "off"),
+    });
 
     const result = await executeMultiDeviceSwitch(client, {
       deviceIds: ["10", "20", "30"],
@@ -228,37 +321,33 @@ describe("executeMultiDeviceSwitch fan-out", () => {
 
     assert.equal(result.command, "off");
     assert.equal(result.hasFailures, true);
-    assert.deepEqual(result.succeededDeviceIds, ["10", "20", "30"]);
+    assert.deepEqual(result.succeededDeviceIds, ["10", "30"]);
     assert.deepEqual(result.failedDeviceIds, ["20"]);
+    assert.deepEqual(result.unsupportedDeviceIds, []);
     assert.equal(result.failures.length, 1);
     assert.equal(result.failures[0].phase, "read-state");
     assert.deepEqual(commands, [
       { deviceId: "10", command: "off" },
-      { deviceId: "20", command: "off" },
       { deviceId: "30", command: "off" },
     ]);
   });
 
-  it("aborts Smart Toggle without sending commands when all state reads fail", async () => {
-    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
+  it("aborts without sending commands when the hub is unreachable", async () => {
+    for (const mode of ["on", "off", "smart-toggle"] as const) {
+      const { client, commands } = createClient({
+        "10": new Error("Hub unreachable"),
+        "20": new Error("Hub unreachable"),
+      });
 
-    const client: MultiDeviceSwitchClient = {
-      async fetchSwitchState() {
-        throw new Error("Hub unreachable");
-      },
-      async sendCommand(deviceId, command) {
-        commands.push({ deviceId, command });
-      },
-    };
+      const result = await executeMultiDeviceSwitch(client, {
+        deviceIds: ["10", "20"],
+        mode,
+      });
 
-    const result = await executeMultiDeviceSwitch(client, {
-      deviceIds: ["10", "20"],
-      mode: "smart-toggle",
-    });
-
-    assert.equal(result.command, undefined);
-    assert.equal(result.hasFailures, true);
-    assert.deepEqual(result.failedDeviceIds, ["10", "20"]);
-    assert.deepEqual(commands, []);
+      assert.equal(result.command, undefined, mode);
+      assert.equal(result.hasFailures, true, mode);
+      assert.deepEqual(result.failedDeviceIds, ["10", "20"], mode);
+      assert.deepEqual(commands, [], mode);
+    }
   });
 });

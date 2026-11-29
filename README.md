@@ -51,6 +51,8 @@ The **Multi-Device Switch** action controls multiple Hubitat switch devices from
 - **Smart Toggle**: Checks the current switch state of selected devices on press — if any selected device is on, turns all selected devices off; if all selected devices are off, turns all selected devices on.
 - **Title behavior**: Preserves the user's native Stream Deck title unless **Custom Label** is explicitly set.
 - **Partial failures**: If one or more devices fail during fan-out, remaining devices still run and Stream Deck shows an alert without altering the key title.
+- **Switch-capable devices only**: The device picker lists only devices with the `Switch` capability (or both `on`/`off` commands). On each press, every selected device is verified first; unsupported or unreachable devices are skipped (with an alert) and never sent a command.
+- **Rapid presses**: While a fan-out is in progress, additional presses of the same key are ignored, so rapid presses cannot send duplicate or contradictory Smart Toggle commands.
 
 ## Stream Deck+ Brightness Dial
 
