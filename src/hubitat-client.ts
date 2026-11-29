@@ -7,9 +7,16 @@ export type HubitatConfig = {
   accessToken: string;
 };
 
+export type HubitatGlobalSettings = {
+  hubIp: string | null;
+  appId: string | null;
+  accessToken: string | null;
+};
+
 export type HubitatDeviceAttribute = {
   name: string;
-  value: unknown;
+  value?: unknown;
+  currentValue?: unknown;
 };
 
 export type HubitatDeviceCommand = {
@@ -20,10 +27,104 @@ export type HubitatDevice = {
   id: string;
   label: string;
   name: string;
-  attributes?: HubitatDeviceAttribute[];
+  attributes?: HubitatDeviceAttribute[] | Record<string, unknown>;
   capabilities?: string[];
   commands?: HubitatDeviceCommand[] | string[];
 };
+
+export type HubitatDimmerState = {
+  switchState?: "on" | "off";
+  level?: number;
+};
+
+/**
+ * Parse a Hubitat switch attribute value into "on" | "off" | undefined.
+ */
+export function parseSwitchState(raw: unknown): "on" | "off" | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+
+  const lowered = String(raw).trim().toLowerCase();
+  if (lowered === "on" || lowered === "off") {
+    return lowered;
+  }
+
+  return undefined;
+}
+
+/**
+ * Parse a Hubitat level attribute value into an integer percentage clamped to 0..100.
+ */
+export function parseLevel(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+
+  const text = String(raw).trim();
+  if (text.length === 0) {
+    return undefined;
+  }
+
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed)) {
+    return undefined;
+  }
+
+  return Math.max(0, Math.min(100, Math.round(parsed)));
+}
+
+/**
+ * Extract an attribute's string value from a Maker API device payload.
+ * Supports both array-style attributes ({ name, currentValue, value }) and
+ * record-style maps ({ switch: "on", level: 50 }).
+ */
+export function extractAttributeValue(
+  device: HubitatDevice | undefined,
+  attributeName: string,
+): string | undefined {
+  const attrs = device?.attributes;
+  if (!attrs) {
+    return undefined;
+  }
+
+  const target = attributeName.trim().toLowerCase();
+  if (!target) {
+    return undefined;
+  }
+
+  if (Array.isArray(attrs)) {
+    for (const attr of attrs) {
+      if (!attr || typeof attr.name !== "string") continue;
+      if (attr.name.trim().toLowerCase() !== target) continue;
+
+      const raw = attr.currentValue !== undefined && attr.currentValue !== null
+        ? attr.currentValue
+        : attr.value;
+
+      if (raw === undefined || raw === null) {
+        return undefined;
+      }
+
+      const str = String(raw).trim();
+      return str.length > 0 ? str : undefined;
+    }
+
+    return undefined;
+  }
+
+  for (const [key, raw] of Object.entries(attrs)) {
+    if (key.trim().toLowerCase() !== target) continue;
+    if (raw === undefined || raw === null) {
+      return undefined;
+    }
+
+    const str = String(raw).trim();
+    return str.length > 0 ? str : undefined;
+  }
+
+  return undefined;
+}
 
 /**
  * Lightweight client for Hubitat Maker API, used by the Stream Deck plugin.
@@ -200,14 +301,16 @@ export class HubitatClient {
     }
 
     const data = (await res.json()) as
-      | { id: string; attribute: string; value?: string; currentValue?: string }
+      | { id: string; attribute: string; value?: unknown; currentValue?: unknown }
       | undefined;
 
     if (!data) return undefined;
 
     // Maker API sometimes uses value, sometimes currentValue.
-    const v = (data.value ?? data.currentValue ?? "").toString();
-    return v || undefined;
+    const raw = data.value ?? data.currentValue;
+    if (raw === undefined || raw === null) return undefined;
+    const v = String(raw).trim();
+    return v.length > 0 ? v : undefined;
   }
 
   /**
@@ -217,18 +320,58 @@ export class HubitatClient {
   async getSwitchState(deviceId: string): Promise<string | undefined> {
     try {
       const value = await this.getAttributeValue(deviceId, "switch");
-      if (!value) return undefined;
-
-      const lowered = value.toLowerCase();
-      if (lowered === "on" || lowered === "off") {
-        return lowered;
-      }
-
-      return undefined;
+      return parseSwitchState(value);
     } catch (err) {
       // Log upstream; callers can decide how to handle a missing/failed state.
       console.error("Hubitat getSwitchState error", err);
       return undefined;
     }
+  }
+
+  /**
+   * Convenience helper to get the brightness level (0-100) for a dimmer device.
+   * Returns an integer 0..100, or undefined if unavailable.
+   */
+  async getLevel(deviceId: string): Promise<number | undefined> {
+    try {
+      const value = await this.getAttributeValue(deviceId, "level");
+      return parseLevel(value);
+    } catch (err) {
+      console.error("Hubitat getLevel error", err);
+      return undefined;
+    }
+  }
+
+  /**
+   * Fetch both switch and level attributes in a single Maker API device call.
+   */
+  async getDimmerState(deviceId: string): Promise<HubitatDimmerState> {
+    const device = await this.getDevice(deviceId);
+    const switchState = parseSwitchState(extractAttributeValue(device, "switch"));
+    const level = parseLevel(extractAttributeValue(device, "level"));
+    return { switchState, level };
+  }
+
+  /**
+   * Set the brightness level (0-100) on a dimmer device via Maker API `setLevel`.
+   * Optionally accepts a transition duration in seconds.
+   */
+  async setLevel(
+    deviceId: string,
+    level: number,
+    durationSeconds?: number,
+  ): Promise<void> {
+    const clampedLevel = Math.max(0, Math.min(100, Math.round(level)));
+    const args: (string | number)[] = [clampedLevel];
+
+    if (
+      durationSeconds !== undefined &&
+      Number.isFinite(durationSeconds) &&
+      durationSeconds >= 0
+    ) {
+      args.push(durationSeconds);
+    }
+
+    await this.sendCommand(deviceId, "setLevel", args);
   }
 }

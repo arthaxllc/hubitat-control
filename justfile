@@ -9,9 +9,9 @@ build:
     npm run build
 
 test:
-    @echo "No automated test suite is configured for streamdeck-hubitat." >&2; exit 1
+    npm test
 
 lint:
     @echo "No lint command is configured for streamdeck-hubitat." >&2; exit 1
 
-check: build
+check: build test
