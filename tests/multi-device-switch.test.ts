@@ -354,7 +354,7 @@ describe("executeMultiDeviceSwitch fan-out", () => {
 
   it("Turn All On/Off sends to verified devices without waiting on other devices' detail reads", async () => {
     const memory = new SwitchDeviceMemory();
-    memory.rememberDevices([switchDevice("10"), sensorDevice("30")]);
+    memory.replaceDevices([switchDevice("10"), sensorDevice("30")]);
 
     let releaseRead!: () => void;
     const readGate = new Promise<void>((resolve) => (releaseRead = resolve));

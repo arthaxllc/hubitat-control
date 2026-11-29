@@ -457,6 +457,42 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
     assert.deepEqual(mockAction.titleCalls, []);
   });
 
+  it("drops cached switch capability when a picker refresh sees capability loss", async () => {
+    savedGlobals = { ...baseConnection };
+    const hub = createMockHub({ "10": { kind: "switch", state: "off" } });
+    globalThis.fetch = hub.fetchImpl;
+
+    const handler = new HubitatMultiDeviceSwitch();
+    const settings = { ...baseConnection, deviceIds: ["10"], mode: "on" };
+    const mockAction = createMockKeyAction("multi-ctx-capability-loss", settings);
+    activeContexts.push({ actionHandler: handler, action: mockAction });
+
+    // The initial picker listing caches device 10 as switch-capable.
+    await handler.onSendToPlugin({
+      action: mockAction,
+      payload: { event: "hubitatDevices", settings: { ...baseConnection } },
+    } as any);
+    assert.deepEqual(hub.commandUrls, []);
+
+    // The device loses Switch before the user refreshes the picker.
+    hub.devices["10"].kind = "sensor";
+    await handler.onSendToPlugin({
+      action: mockAction,
+      payload: { event: "hubitatDevices", isRefresh: true, settings: { ...baseConnection } },
+    } as any);
+
+    // A persisted selection is rechecked after refresh evicts the stale cache.
+    await press(handler, mockAction, settings);
+
+    assert.deepEqual(hub.detailReads, ["10"]);
+    assert.deepEqual(hub.commandUrls, []);
+    assert.equal(mockAction.alertCount, 1);
+    assert.deepEqual(piMessages.at(-1), {
+      event: "hubitatDevices",
+      items: [],
+    });
+  });
+
   it("guards each key context independently", async () => {
     const hub = createMockHub({
       "10": { kind: "switch", state: "off" },

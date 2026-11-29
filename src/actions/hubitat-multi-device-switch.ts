@@ -252,7 +252,7 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
         // Only offer switch-capable devices; the command path also rejects
         // unsupported devices that were selected before this filter existed.
         const devices = await client.listDevicesWithDetails();
-        this.getMemory(effectiveSettings)?.rememberDevices(devices);
+        this.getMemory(effectiveSettings)?.replaceDevices(devices);
         const items = devices.filter(isSwitchCapableDevice).map((d) => ({
           label: d.label || d.name || d.id,
           value: d.id,

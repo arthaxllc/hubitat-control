@@ -229,8 +229,13 @@ export class SwitchDeviceMemory {
     this.switchCapable.delete(deviceId);
   }
 
-  /** Record verified switch capability for every switch-capable listed device. */
-  rememberDevices(devices: ReadonlyArray<HubitatDevice>): void {
+  /**
+   * Replace the verified capability snapshot from a successful picker refresh.
+   * A device omitted from the new snapshot may have lost its Switch capability,
+   * so keeping older positive entries would allow stale On/Off commands.
+   */
+  replaceDevices(devices: ReadonlyArray<HubitatDevice>): void {
+    this.switchCapable.clear();
     for (const device of devices) {
       if (device && isSwitchCapableDevice(device)) {
         this.switchCapable.add(String(device.id));
