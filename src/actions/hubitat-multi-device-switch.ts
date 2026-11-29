@@ -21,6 +21,7 @@ import {
   isSwitchCapableDevice,
   normalizeCustomLabel,
   normalizeMultiDeviceSwitchConfig,
+  SwitchDeviceMemory,
 } from "../multi-device-switch";
 
 type KeypadActionRef = {
@@ -37,6 +38,11 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
   private clientRefCountByKey = new Map<string, number>();
   private clientKeyByContext = new Map<string, string>();
   private settingsByContext = new Map<string, HubitatMultiDeviceSwitchSettings>();
+
+  // Verified switch capability and recently commanded states, per Hubitat
+  // connection. Lets Turn All On/Off skip detail reads for known devices and
+  // keeps Smart Toggle from acting on stale post-command state.
+  private memoryByClientKey = new Map<string, SwitchDeviceMemory>();
 
   // Tracks custom labels explicitly set by this plugin so we never overwrite
   // the user's native Stream Deck title unless customLabel is configured, and
@@ -166,7 +172,9 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
         return;
       }
 
-      const result = await executeMultiDeviceSwitch(client, config);
+      const result = await executeMultiDeviceSwitch(client, config, {
+        memory: this.getMemory(settings),
+      });
       if (result.hasFailures) {
         const unsupported = result.unsupportedDeviceIds.length;
         console.error(
@@ -244,6 +252,7 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
         // Only offer switch-capable devices; the command path also rejects
         // unsupported devices that were selected before this filter existed.
         const devices = await client.listDevicesWithDetails();
+        this.getMemory(effectiveSettings)?.rememberDevices(devices);
         const items = devices.filter(isSwitchCapableDevice).map((d) => ({
           label: d.label || d.name || d.id,
           value: d.id,
@@ -317,6 +326,22 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
     return client;
   }
 
+  private getMemory(
+    settings: HubitatMultiDeviceSwitchSettings,
+  ): SwitchDeviceMemory | undefined {
+    const cacheKey = this.getClientCacheKey(settings);
+    if (!cacheKey) {
+      return undefined;
+    }
+
+    let memory = this.memoryByClientKey.get(cacheKey);
+    if (!memory) {
+      memory = new SwitchDeviceMemory();
+      this.memoryByClientKey.set(cacheKey, memory);
+    }
+    return memory;
+  }
+
   private getClientCacheKey(
     settings: HubitatMultiDeviceSwitchSettings,
   ): string | undefined {
@@ -381,6 +406,7 @@ export class HubitatMultiDeviceSwitch extends SingletonAction<HubitatMultiDevice
     if (count <= 1) {
       this.clientRefCountByKey.delete(cacheKey);
       this.clientCache.delete(cacheKey);
+      this.memoryByClientKey.delete(cacheKey);
       return;
     }
 

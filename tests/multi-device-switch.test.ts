@@ -10,6 +10,7 @@ import {
   normalizeMultiDeviceSwitchConfig,
   normalizeMultiDeviceSwitchMode,
   resolveSmartToggleCommand,
+  SwitchDeviceMemory,
   type MultiDeviceSwitchClient,
   type SwitchCommand,
   type SwitchState,
@@ -349,5 +350,115 @@ describe("executeMultiDeviceSwitch fan-out", () => {
       assert.deepEqual(result.failedDeviceIds, ["10", "20"], mode);
       assert.deepEqual(commands, [], mode);
     }
+  });
+
+  it("Turn All On/Off sends to verified devices without waiting on other devices' detail reads", async () => {
+    const memory = new SwitchDeviceMemory();
+    memory.rememberDevices([switchDevice("10"), sensorDevice("30")]);
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => (releaseRead = resolve));
+    const reads: string[] = [];
+    const commands: Array<{ deviceId: string; command: SwitchCommand }> = [];
+    const client: MultiDeviceSwitchClient = {
+      async getDevice(deviceId) {
+        reads.push(deviceId);
+        if (deviceId === "20") {
+          await readGate;
+          return switchDevice("20", "off");
+        }
+        if (deviceId === "30") return sensorDevice("30");
+        throw new Error("Hubitat getDevice failed: 500 Internal Server Error");
+      },
+      async sendCommand(deviceId, command) {
+        commands.push({ deviceId, command });
+      },
+    };
+
+    const pending = executeMultiDeviceSwitch(
+      client,
+      { deviceIds: ["10", "20", "30", "40"], mode: "on" },
+      { memory },
+    );
+
+    // Device 10 is already verified: commanded with no read while 20's read hangs.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(commands, [{ deviceId: "10", command: "on" }]);
+    assert.deepEqual(reads, ["20", "30", "40"]);
+
+    releaseRead();
+    const result = await pending;
+
+    assert.equal(result.command, "on");
+    assert.deepEqual(result.succeededDeviceIds, ["10", "20"]);
+    assert.deepEqual(result.failedDeviceIds, ["30", "40"]);
+    assert.deepEqual(result.unsupportedDeviceIds, ["30"]);
+    assert.deepEqual(
+      result.failures.map((f) => [f.deviceId, f.phase]),
+      [
+        ["30", "unsupported"],
+        ["40", "read-state"],
+      ],
+    );
+    assert.deepEqual(commands.map((c) => c.deviceId), ["10", "20"]);
+
+    // 20 is now verified too: the next Turn All Off needs no reads at all,
+    // even though every detail read would fail.
+    reads.length = 0;
+    commands.length = 0;
+    const failingReads: MultiDeviceSwitchClient = {
+      async getDevice() {
+        throw new Error("Hub unreachable");
+      },
+      sendCommand: client.sendCommand,
+    };
+    const off = await executeMultiDeviceSwitch(
+      failingReads,
+      { deviceIds: ["10", "20"], mode: "off" },
+      { memory },
+    );
+    assert.equal(off.command, "off");
+    assert.equal(off.hasFailures, false);
+    assert.deepEqual(commands, [
+      { deviceId: "10", command: "off" },
+      { deviceId: "20", command: "off" },
+    ]);
+  });
+
+  it("rapid successive Smart Toggle alternates even when the hub reports stale state", async () => {
+    let now = 1_000;
+    const memory = new SwitchDeviceMemory(5_000, () => now);
+    // applyCommands is off: the hub keeps reporting the pre-command state.
+    const { client, commands } = createClient({
+      "10": switchDevice("10", "off"),
+      "20": switchDevice("20", "off"),
+    });
+    const config = { deviceIds: ["10", "20"], mode: "smart-toggle" as const };
+
+    const results: Array<SwitchCommand | undefined> = [];
+    for (let i = 0; i < 3; i += 1) {
+      results.push((await executeMultiDeviceSwitch(client, config, { memory })).command);
+      now += 200;
+    }
+    assert.deepEqual(results, ["on", "off", "on"]);
+    assert.equal(commands.length, 6);
+
+    // Once the commanded state expires, the reported state is trusted again.
+    now += 5_000;
+    const later = await executeMultiDeviceSwitch(client, config, { memory });
+    assert.equal(later.command, "on");
+  });
+
+  it("confirms commanded state when the hub reports it and forgets it on send failure", () => {
+    const memory = new SwitchDeviceMemory(5_000, () => 0);
+    memory.rememberCommandedState("10", "on");
+    assert.equal(memory.reconcileState("10", "off"), "on");
+    assert.equal(memory.reconcileState("10", "on"), "on");
+    // Confirmed: later reports are trusted as-is.
+    assert.equal(memory.reconcileState("10", "off"), "off");
+
+    memory.rememberCommandedState("20", "off");
+    memory.forgetCommandedState("20");
+    assert.equal(memory.reconcileState("20", "on"), "on");
   });
 });

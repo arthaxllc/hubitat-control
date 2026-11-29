@@ -21,13 +21,18 @@ type MockHubDevice = {
   state?: "on" | "off";
   offline?: boolean;
   failCommand?: boolean;
+  /** Detail reads fail (HTTP 500) while commands still succeed. */
+  failDetail?: boolean;
 };
 
 /**
  * In-memory Maker API stand-in. Records only command URLs; device detail
  * reads (`/devices/{id}`) are served from `devices` and never recorded.
  */
-function createMockHub(devices: Record<string, MockHubDevice>) {
+function createMockHub(
+  devices: Record<string, MockHubDevice>,
+  options: { lagState?: boolean } = {},
+) {
   const commandUrls: string[] = [];
   const detailReads: string[] = [];
   let gate: Promise<void> | undefined;
@@ -71,7 +76,9 @@ function createMockHub(devices: Record<string, MockHubDevice>) {
           statusText: "Internal Server Error",
         });
       }
-      device.state = cmdMatch[2] as "on" | "off";
+      // lagState: the hub accepts the command but keeps reporting the old
+      // state, like a device whose state event has not arrived yet.
+      if (!options.lagState) device.state = cmdMatch[2] as "on" | "off";
       return mockJsonResponse({});
     }
 
@@ -81,6 +88,9 @@ function createMockHub(devices: Record<string, MockHubDevice>) {
       const device = devices[detailMatch[1]];
       if (!device) return new Response("Not Found", { status: 404, statusText: "Not Found" });
       if (device.offline) throw new TypeError("fetch failed");
+      if (device.failDetail) {
+        return new Response("Server Error", { status: 500, statusText: "Internal Server Error" });
+      }
       return mockJsonResponse(toDetails(detailMatch[1], device));
     }
 
@@ -369,6 +379,82 @@ describe("HubitatMultiDeviceSwitch keypad action", () => {
     hub.commandUrls.length = 0;
     await press(handler, mockAction, settings);
     assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on"), cmdUrl("20", "on")]);
+  });
+
+  it("does not repeat a Smart Toggle command from stale state after the guard releases", async () => {
+    const hub = createMockHub(
+      {
+        "10": { kind: "switch", state: "off" },
+        "20": { kind: "switch", state: "off" },
+      },
+      { lagState: true },
+    );
+    globalThis.fetch = hub.fetchImpl;
+
+    const settings = { ...baseConnection, deviceIds: ["10", "20"], mode: "smart-toggle" };
+    const { handler, mockAction } = setup("multi-ctx-rapid-successive", settings);
+
+    // Hub keeps reporting "off" after each command; successive presses must
+    // still alternate rather than re-sending "on".
+    await press(handler, mockAction, settings);
+    await press(handler, mockAction, settings);
+    await press(handler, mockAction, settings);
+
+    assert.deepEqual(hub.commandUrls, [
+      cmdUrl("10", "on"),
+      cmdUrl("20", "on"),
+      cmdUrl("10", "off"),
+      cmdUrl("20", "off"),
+      cmdUrl("10", "on"),
+      cmdUrl("20", "on"),
+    ]);
+    assert.equal(mockAction.alertCount, 0);
+    assert.deepEqual(mockAction.titleCalls, []);
+  });
+
+  it("runs Turn All On/Off for verified devices even when detail reads fail", async () => {
+    savedGlobals = { ...baseConnection };
+    const hub = createMockHub({
+      "10": { kind: "switch", state: "off" },
+      "20": { kind: "switch", state: "off" },
+      "30": { kind: "sensor" },
+    });
+    globalThis.fetch = hub.fetchImpl;
+
+    const handler = new HubitatMultiDeviceSwitch();
+    const mockAction = createMockKeyAction("multi-ctx-read-fail", {});
+    activeContexts.push({ actionHandler: handler, action: mockAction });
+
+    // Property Inspector listing verifies switch capability for 10 and 20.
+    await handler.onSendToPlugin({
+      action: mockAction,
+      payload: { event: "hubitatDevices", settings: { ...baseConnection } },
+    } as any);
+
+    for (const d of Object.values(hub.devices)) d.failDetail = true;
+
+    const onSettings = { ...baseConnection, deviceIds: ["10", "20"], mode: "on" };
+    await press(handler, mockAction, onSettings);
+    const offSettings = { ...onSettings, mode: "off" };
+    await press(handler, mockAction, offSettings);
+
+    assert.deepEqual(hub.detailReads, []);
+    assert.deepEqual(hub.commandUrls, [
+      cmdUrl("10", "on"),
+      cmdUrl("20", "on"),
+      cmdUrl("10", "off"),
+      cmdUrl("20", "off"),
+    ]);
+    assert.equal(mockAction.alertCount, 0);
+
+    // Selection validation still holds: an unverified device whose read
+    // fails is never commanded, and the press alerts.
+    hub.commandUrls.length = 0;
+    await press(handler, mockAction, { ...onSettings, deviceIds: ["10", "30"] });
+    assert.deepEqual(hub.detailReads, ["30"]);
+    assert.deepEqual(hub.commandUrls, [cmdUrl("10", "on")]);
+    assert.equal(mockAction.alertCount, 1);
+    assert.deepEqual(mockAction.titleCalls, []);
   });
 
   it("guards each key context independently", async () => {
