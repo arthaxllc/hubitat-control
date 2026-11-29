@@ -17,6 +17,19 @@
 			"Controllers": ["Keypad"]
 		},
 		{
+			"UUID": "com.popcornhax.hubitat-control.multi-device-switch",
+			"Name": "Multi-Device Switch",
+			"Icon": "imgs/actions/counter/icon",
+			"Tooltip": "Turn multiple Hubitat switches on, off, or smart toggle with one key",
+			"PropertyInspectorPath": "ui/hubitat-multi-device-switch.html",
+			"States": [
+				{
+					"Image": "imgs/actions/counter/key"
+				}
+			],
+			"Controllers": ["Keypad"]
+		},
+		{
 			"UUID": "com.popcornhax.hubitat-control.brightness-dial",
 			"Name": "Brightness Dial",
 			"Icon": "imgs/actions/counter/icon",

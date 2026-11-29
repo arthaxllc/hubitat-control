@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 
 import { HubitatBrightnessDial } from "../src/actions/hubitat-brightness-dial";
 import { HubitatControl } from "../src/actions/hubitat-control";
+import { HubitatMultiDeviceSwitch } from "../src/actions/hubitat-multi-device-switch";
 
 const sdPluginDir = process.cwd();
 const manifestPath = path.join(sdPluginDir, "manifest.json");
@@ -36,6 +37,52 @@ describe("Plugin manifest and Property Inspector contract", () => {
     assert.equal(new HubitatControl().manifestId, keypad.UUID);
     assert.ok(
       fs.existsSync(path.join(sdPluginDir, keypad.PropertyInspectorPath)),
+    );
+  });
+
+  it("registers the Multi-Device Switch Keypad action with explicit modes and valid UI", () => {
+    const multiSwitch = manifest.Actions.find(
+      (a) => a.UUID === "com.popcornhax.hubitat-control.multi-device-switch",
+    );
+    assert.ok(multiSwitch, "Multi-Device Switch action missing from manifest");
+    assert.deepEqual(multiSwitch.Controllers, ["Keypad"]);
+    assert.equal(
+      multiSwitch.PropertyInspectorPath,
+      "ui/hubitat-multi-device-switch.html",
+    );
+    assert.equal(new HubitatMultiDeviceSwitch().manifestId, multiSwitch.UUID);
+
+    const piPath = path.join(sdPluginDir, multiSwitch.PropertyInspectorPath);
+    assert.ok(
+      fs.existsSync(piPath),
+      "Multi-Device Switch Property Inspector HTML missing",
+    );
+
+    const html = fs.readFileSync(piPath, "utf8");
+    for (const settingKey of [
+      "hubIp",
+      "appId",
+      "accessToken",
+      "mode",
+      "customLabel",
+      "deviceIds",
+    ]) {
+      assert.ok(
+        html.includes(`"${settingKey}"`),
+        `Multi-Device Switch Property Inspector missing setting key: ${settingKey}`,
+      );
+    }
+
+    for (const modeLabel of ["Turn All On", "Turn All Off", "Smart Toggle"]) {
+      assert.ok(
+        html.includes(modeLabel),
+        `Multi-Device Switch Property Inspector missing mode option: ${modeLabel}`,
+      );
+    }
+
+    assert.ok(
+      html.includes('datasource="hubitatDevices"'),
+      "Multi-Device Switch Property Inspector missing hubitatDevices datasource",
     );
   });
 

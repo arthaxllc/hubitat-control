@@ -6,6 +6,7 @@ Control Hubitat Elevation devices directly from an Elgato Stream Deck. Supports 
 
 - Auto-discovers Hubitat devices via Maker API
 - **Full Device Control (Keys)**: Loads supported device commands (`on`, `off`, `toggle`, `setLevel`, `setColorTemperature`, `refresh`, `poll`, etc.) and optional matched/unmatched status icons
+- **Multi-Device Switch (Keys)**: Control multiple Hubitat switches with one key in **Turn All On**, **Turn All Off**, or **Smart Toggle** mode (if any selected device is on, turn all off; if all are off, turn all on)
 - **Brightness Dial (Stream Deck+ Encoders)**: Rotate a dial to adjust dimmer brightness (`setLevel`) with live touchscreen percentage + progress bar feedback, dial press / touchscreen tap power control, and long-touch refresh
 - Coalesces rapid dial turns into a single Maker API `setLevel` call while updating the Stream Deck+ display immediately
 - Automatic polling updates key titles, icons, and dial feedback
@@ -31,10 +32,27 @@ Control Hubitat Elevation devices directly from an Elgato Stream Deck. Supports 
      - (Optional) enter a command parameter
      - (Optional) choose a status attribute + expected value
      - (Optional) choose matched/unmatched images
+   - **For multi-device switch keys (Keys)**: Add a **Multi-Device Switch** action to any key
+     - Enter Hubitat connection info (auto-filled if already configured on another key or dial)
+     - Select one or more Hubitat devices
+     - Choose a mode: **Turn All On**, **Turn All Off**, or **Smart Toggle**
+     - (Optional) enter a **Custom Label** (leave blank to keep your Stream Deck key title)
    - **For Stream Deck+ dials (Encoders)**: Add a **Brightness Dial** action to any dial slot
      - Enter Hubitat connection info (auto-filled if already configured on another key or dial)
      - Select a dimmable Hubitat device (any device supporting `setLevel`)
      - Customize brightness behavior if desired (see below)
+
+## Multi-Device Switch (Keys)
+
+The **Multi-Device Switch** action controls multiple Hubitat switch devices from a single Keypad button without background polling.
+
+- **Turn All On**: Sends `on` to every selected device.
+- **Turn All Off**: Sends `off` to every selected device.
+- **Smart Toggle**: Checks the current switch state of selected devices on press — if any selected device is on, turns all selected devices off; if all selected devices are off, turns all selected devices on.
+- **Title behavior**: Preserves the user's native Stream Deck title unless **Custom Label** is explicitly set.
+- **Partial failures**: If one or more devices fail during fan-out, remaining devices still run and Stream Deck shows an alert without altering the key title.
+- **Switch-capable devices only**: The device picker lists only devices with the `Switch` capability (or both `on`/`off` commands). On each press, every selected device is verified first; unsupported or unreachable devices are skipped (with an alert) and never sent a command.
+- **Rapid presses**: While a fan-out is in progress, additional presses of the same key are ignored, so rapid presses cannot send duplicate or contradictory Smart Toggle commands.
 
 ## Stream Deck+ Brightness Dial
 

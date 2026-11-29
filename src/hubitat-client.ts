@@ -28,7 +28,8 @@ export type HubitatDevice = {
   label: string;
   name: string;
   attributes?: HubitatDeviceAttribute[] | Record<string, unknown>;
-  capabilities?: string[];
+  // Maker API may mix capability names with attribute descriptor objects.
+  capabilities?: Array<string | Record<string, unknown>>;
   commands?: HubitatDeviceCommand[] | string[];
 };
 
@@ -192,6 +193,30 @@ export class HubitatClient {
   }
 
   /**
+   * List all devices with full details (capabilities, commands, attributes)
+   * via Maker API `/devices/all`, sorted the same way as `listDevices`.
+   */
+  async listDevicesWithDetails(): Promise<HubitatDevice[]> {
+    const url = this.buildUrl("devices/all");
+    const res = await this.fetchWithTimeout(url);
+
+    if (!res.ok) {
+      throw new Error(
+        `Hubitat listDevicesWithDetails failed: ${res.status} ${res.statusText}`,
+      );
+    }
+
+    const data = (await res.json()) as HubitatDevice[];
+    data.sort((a, b) => {
+      const aKey = (a.label || a.name || a.id).toString();
+      const bKey = (b.label || b.name || b.id).toString();
+      return aKey.localeCompare(bKey);
+    });
+
+    return data;
+  }
+
+  /**
    * Get a single device with attributes, capabilities, and commands.
    */
   async getDevice(deviceId: string): Promise<HubitatDevice> {
@@ -314,13 +339,21 @@ export class HubitatClient {
   }
 
   /**
+   * Fetch the switch state ("on" | "off" | undefined) for a device via Maker API,
+   * propagating HTTP/network errors to the caller.
+   */
+  async fetchSwitchState(deviceId: string): Promise<"on" | "off" | undefined> {
+    const value = await this.getAttributeValue(deviceId, "switch");
+    return parseSwitchState(value);
+  }
+
+  /**
    * Convenience helper to get the switch state for a device.
    * Returns "on", "off", or undefined if the state can't be determined.
    */
   async getSwitchState(deviceId: string): Promise<string | undefined> {
     try {
-      const value = await this.getAttributeValue(deviceId, "switch");
-      return parseSwitchState(value);
+      return await this.fetchSwitchState(deviceId);
     } catch (err) {
       // Log upstream; callers can decide how to handle a missing/failed state.
       console.error("Hubitat getSwitchState error", err);
