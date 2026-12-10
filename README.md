@@ -1,6 +1,16 @@
-# Hubitat Control – Stream Deck Plugin
+# Hubitat Control: Stream Deck Plugin
 
 Control Hubitat Elevation devices directly from an Elgato Stream Deck. Supports full device command execution on keys, rotary brightness dimming on Stream Deck+ dials, dynamic state icons, and automatic device/command discovery.
+
+Current version: **0.3.0** (manifest `0.3.0.0`). Download the packaged plugin from [Releases](https://github.com/arthaxllc/hubitat-control/releases).
+
+The plugin has three actions:
+
+| Action | Controller | Property inspector |
+| --- | --- | --- |
+| Full Device Control | Keypad | `ui/hubitat-control.html` |
+| Multi-Device Switch | Keypad | `ui/hubitat-multi-device-switch.html` |
+| Brightness Dial | Encoder (Stream Deck+) | `ui/hubitat-brightness-dial.html` |
 
 ## Features
 
@@ -17,11 +27,12 @@ Control Hubitat Elevation devices directly from an Elgato Stream Deck. Supports 
 
 - Hubitat Elevation with Maker API enabled
 - Hub IP, Maker API App ID, and Access Token
-- Stream Deck (Original, MK.2, XL, or Stream Deck+)
+- Stream Deck (Original, MK.2, XL, or Stream Deck+); the Brightness Dial needs a Stream Deck+
+- Stream Deck software 6.5 or later on macOS 12+ or Windows 10+ (from the plugin manifest)
 
 ## Setup
 
-1. Install the plugin by double-clicking the `.streamDeckPlugin` file
+1. Download `HubitatControl.<version>.streamDeckPlugin` from [Releases](https://github.com/arthaxllc/hubitat-control/releases) and double-click it to install
 2. In Hubitat Maker API:
    - Enable desired devices
    - Copy Hub IP, App ID, and Access Token
@@ -48,7 +59,7 @@ The **Multi-Device Switch** action controls multiple Hubitat switch devices from
 
 - **Turn All On**: Sends `on` to every selected device.
 - **Turn All Off**: Sends `off` to every selected device.
-- **Smart Toggle**: Checks the current switch state of selected devices on press — if any selected device is on, turns all selected devices off; if all selected devices are off, turns all selected devices on.
+- **Smart Toggle**: Checks the current switch state of selected devices on press. If any selected device is on, turns all selected devices off; if all selected devices are off, turns all selected devices on.
 - **Title behavior**: Preserves the user's native Stream Deck title unless **Custom Label** is explicitly set.
 - **Partial failures**: If one or more devices fail during fan-out, remaining devices still run and Stream Deck shows an alert without altering the key title.
 - **Switch-capable devices only**: The device picker lists only devices with the `Switch` capability (or both `on`/`off` commands). On each press, every selected device is verified first; unsupported or unreachable devices are skipped (with an alert) and never sent a command.
@@ -86,38 +97,60 @@ Example:
 Attribute: `switch`  
 Expected value: `on`
 
-## Building & Testing From Source
+## Repository Layout
 
-```bash
-npm install
-npm run build
-npm test
+```text
+src/
+  plugin.ts                          Stream Deck entry point, registers the actions
+  hubitat-client.ts                  Maker API client
+  multi-device-switch.ts             Multi-Device Switch logic
+  brightness.ts                      Brightness Dial logic
+  actions/
+    hubitat-control.ts               Full Device Control action
+    hubitat-multi-device-switch.ts   Multi-Device Switch action
+    hubitat-brightness-dial.ts       Brightness Dial action
+com.popcornhax.hubitat-control.sdPlugin/
+  manifest.json                      Plugin manifest (version, action UUIDs)
+  ui/                                Property inspector HTML for each action
+  imgs/                              Plugin and action icons
+  bin/                               Rollup output (generated, not committed)
+tests/                               Node test runner tests (mocked Maker API, no live hub)
+docs/agent-contract.md               Rules for automated agents working in this repo
+justfile, rollup.config.mjs, tsconfig*.json
 ```
 
-Or with `just`:
+## Building & Testing From Source
+
+Requires Node.js 20 and [`just`](https://github.com/casey/just) (optional; the npm scripts work on their own).
+
+| `just` recipe | npm equivalent | What it does |
+| --- | --- | --- |
+| `just bootstrap` | `npm ci` | Install dependencies from the lockfile |
+| `just build` | `npm run build` | Rollup bundle to `com.popcornhax.hubitat-control.sdPlugin/bin/plugin.js` |
+| `just test` | `npm test` | Compile tests with `tsconfig.test.json` and run them with `node --test` |
+| `just check` (default) | | `build` then `test` |
+| `just lint` | | Not configured; exits with an error on purpose |
+
+`npm run watch` rebuilds on change and restarts the plugin in the Stream Deck app, so only use it on a machine where that is what you want.
+
+The tests mock the Maker API and never contact a hub. Behavior against real devices and Stream Deck hardware has to be checked by hand.
+
+## Packaging A Release
+
+1. Bump the version in both places and keep them in step:
+   - `com.popcornhax.hubitat-control.sdPlugin/manifest.json` (`Version`, four parts, e.g. `0.3.0.0`)
+   - `package.json` (`version`, e.g. `0.3.0`)
+2. Build and test:
 
 ```bash
 just check
 ```
 
-The compiled plugin appears in:  
-`com.popcornhax.hubitat-control.sdPlugin/bin/`
-
-## Packaging A Release
-
-1. Bump the plugin version in:  
-   `com.popcornhax.hubitat-control.sdPlugin/manifest.json`  
-2. Build and test:
-
-```bash
-npm run build
-npm test
-```
-
 3. Package with a versioned filename:
 
 ```bash
-VERSION=0.2.0
+VERSION=0.3.0
+mkdir -p ../releases
 zip -r ../releases/"HubitatControl.${VERSION}.streamDeckPlugin" com.popcornhax.hubitat-control.sdPlugin
 ```
 
